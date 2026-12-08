@@ -501,6 +501,12 @@ SWITCH_DECLARE(switch_size_t) switch_channel_has_dtmf(switch_channel_t *channel)
 	return has;
 }
 
+/* queue element: switch_dtmf_t must stay first so existing casts and free() keep working */
+typedef struct {
+	switch_dtmf_t dtmf;
+	uint32_t raw_duration;
+} channel_dtmf_node_t;
+
 SWITCH_DECLARE(switch_status_t) switch_channel_queue_dtmf(switch_channel_t *channel, const switch_dtmf_t *dtmf)
 {
 	switch_status_t status;
@@ -522,7 +528,7 @@ SWITCH_DECLARE(switch_status_t) switch_channel_queue_dtmf(switch_channel_t *chan
 	}
 
 	if (is_dtmf(new_dtmf.digit)) {
-		switch_dtmf_t *dt;
+		channel_dtmf_node_t *dt;
 		int x = 0;
 
 		if (!sensitive) {
@@ -547,7 +553,8 @@ SWITCH_DECLARE(switch_status_t) switch_channel_queue_dtmf(switch_channel_t *chan
 
 
 		switch_zmalloc(dt, sizeof(*dt));
-		*dt = new_dtmf;
+		dt->dtmf = new_dtmf;
+		dt->raw_duration = dtmf->duration;
 
 
 		while (switch_queue_trypush(channel->dtmf_queue, dt) != SWITCH_STATUS_SUCCESS) {
@@ -645,12 +652,14 @@ SWITCH_DECLARE(switch_status_t) switch_channel_dequeue_dtmf(switch_channel_t *ch
 	switch_dtmf_t *dt;
 	switch_status_t status = SWITCH_STATUS_FALSE;
 	int sensitive = 0;
+	uint32_t raw_duration = 0;
 
 	switch_mutex_lock(channel->dtmf_mutex);
 
 	if (switch_queue_trypop(channel->dtmf_queue, &pop) == SWITCH_STATUS_SUCCESS) {
 		dt = (switch_dtmf_t *) pop;
 		*dtmf = *dt;
+		raw_duration = ((channel_dtmf_node_t *) pop)->raw_duration;
 		sensitive = switch_test_flag(dtmf, DTMF_FLAG_SENSITIVE);
 
 		if (!sensitive && switch_queue_trypush(channel->dtmf_log_queue, dt) != SWITCH_STATUS_SUCCESS) {
@@ -680,6 +689,7 @@ SWITCH_DECLARE(switch_status_t) switch_channel_dequeue_dtmf(switch_channel_t *ch
 		switch_channel_event_set_data(channel, event);
 		switch_event_add_header(event, SWITCH_STACK_BOTTOM, "DTMF-Digit", "%c", dtmf->digit);
 		switch_event_add_header(event, SWITCH_STACK_BOTTOM, "DTMF-Duration", "%u", dtmf->duration);
+		switch_event_add_header(event, SWITCH_STACK_BOTTOM, "DTMF-Raw-Duration", "%u", raw_duration);
 		switch(dtmf->source) {
 			case SWITCH_DTMF_INBAND_AUDIO:	/* From audio */
 				dtmf_source_str = "INBAND_AUDIO";

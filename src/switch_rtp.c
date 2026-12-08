@@ -236,6 +236,10 @@ struct switch_rtp_rfc2833_data {
 	switch_queue_t *dtmf_inqueue;
 	switch_mutex_t *dtmf_mutex;
 	uint8_t in_digit_queued;
+	switch_time_t in_digit_start_time;
+	uint32_t in_digit_start_dur;
+	uint16_t in_digit_start_seq;
+	uint8_t in_digit_start_marker;
 };
 
 typedef struct {
@@ -777,6 +781,10 @@ static handle_rfc2833_result_t handle_rfc2833(switch_rtp_t *rtp_session, switch_
 					rtp_session->dtmf_data.in_digit_ts = ts;
 					rtp_session->dtmf_data.first_digit = key;
 					rtp_session->dtmf_data.in_digit_sanity = 2000;
+					rtp_session->dtmf_data.in_digit_start_time = switch_micro_time_now();
+					rtp_session->dtmf_data.in_digit_start_dur = duration;
+					rtp_session->dtmf_data.in_digit_start_seq = in_digit_seq;
+					rtp_session->dtmf_data.in_digit_start_marker = rtp_session->last_rtp_hdr.m ? 1 : 0;
 				}
 				if (rtp_session->dtmf_data.in_digit_ts) {
 					switch_dtmf_t dtmf = { key, duration, 0, SWITCH_DTMF_RTP };
@@ -801,6 +809,23 @@ static handle_rfc2833_result_t handle_rfc2833(switch_rtp_t *rtp_session, switch_
 						switch_log_printf(SWITCH_CHANNEL_LOG, SWITCH_LOG_ERROR, "Queuing digit %c:%d\n", dtmf.digit, dtmf.duration / 8);
 #endif
 						switch_rtp_queue_rfc2833_in(rtp_session, &dtmf);
+
+						if (rtp_session->session) {
+							switch_event_t *ts_event = NULL;
+
+							if (switch_event_create_subclass(&ts_event, SWITCH_EVENT_CUSTOM, "dtmf::rfc2833") == SWITCH_STATUS_SUCCESS) {
+								switch_event_add_header_string(ts_event, SWITCH_STACK_BOTTOM, "Unique-ID", switch_core_session_get_uuid(rtp_session->session));
+								switch_event_add_header(ts_event, SWITCH_STACK_BOTTOM, "DTMF-Digit", "%c", dtmf.digit);
+								switch_event_add_header(ts_event, SWITCH_STACK_BOTTOM, "DTMF-Start-RTP-Timestamp", "%u", rtp_session->dtmf_data.in_digit_ts);
+								switch_event_add_header(ts_event, SWITCH_STACK_BOTTOM, "DTMF-Start-Packet-Time", "%" SWITCH_TIME_T_FMT, rtp_session->dtmf_data.in_digit_start_time);
+								switch_event_add_header(ts_event, SWITCH_STACK_BOTTOM, "DTMF-Start-Packet-Duration", "%u", rtp_session->dtmf_data.in_digit_start_dur);
+								switch_event_add_header(ts_event, SWITCH_STACK_BOTTOM, "DTMF-Start-Packet-Seq", "%u", (unsigned int) rtp_session->dtmf_data.in_digit_start_seq);
+								switch_event_add_header(ts_event, SWITCH_STACK_BOTTOM, "DTMF-Start-Packet-Marker", "%u", (unsigned int) rtp_session->dtmf_data.in_digit_start_marker);
+								switch_event_add_header(ts_event, SWITCH_STACK_BOTTOM, "DTMF-End-Packet-Seq", "%u", (unsigned int) in_digit_seq);
+								switch_event_add_header(ts_event, SWITCH_STACK_BOTTOM, "DTMF-Raw-Duration", "%u", dtmf.duration);
+								switch_event_fire(&ts_event);
+							}
+						}
 					}
 
 					rtp_session->dtmf_data.last_digit = rtp_session->dtmf_data.first_digit;
@@ -825,6 +850,10 @@ static handle_rfc2833_result_t handle_rfc2833(switch_rtp_t *rtp_session, switch_
 				rtp_session->dtmf_data.last_in_digit_ts = ts;
 				rtp_session->dtmf_data.first_digit = key;
 				rtp_session->dtmf_data.in_digit_sanity = 2000;
+				rtp_session->dtmf_data.in_digit_start_time = switch_micro_time_now();
+				rtp_session->dtmf_data.in_digit_start_dur = duration;
+				rtp_session->dtmf_data.in_digit_start_seq = in_digit_seq;
+				rtp_session->dtmf_data.in_digit_start_marker = rtp_session->last_rtp_hdr.m ? 1 : 0;
 			}
 
 			rtp_session->dtmf_data.last_duration = duration;
@@ -8585,9 +8614,7 @@ SWITCH_DECLARE(switch_status_t) switch_rtp_queue_rfc2833_in(switch_rtp_t *rtp_se
 
 	if ((rdigit = malloc(sizeof(*rdigit))) != 0) {
 		*rdigit = *dtmf;
-		if (rdigit->duration < switch_core_min_dtmf_duration(0)) {
-			rdigit->duration = switch_core_min_dtmf_duration(0);
-		}
+		/* raw duration is kept here; switch_channel_queue_dtmf() applies min_dtmf_duration */
 
 		if ((switch_queue_trypush(rtp_session->dtmf_data.dtmf_inqueue, rdigit)) != SWITCH_STATUS_SUCCESS) {
 			free(rdigit);
